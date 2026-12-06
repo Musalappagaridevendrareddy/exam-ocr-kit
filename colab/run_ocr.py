@@ -271,7 +271,8 @@ class Store:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--out", required=True, help="folder on Google Drive for the results")
-    ap.add_argument("--mode", choices=["sample", "full"], default="sample")
+    ap.add_argument("--mode", choices=["sample", "telangana", "full"], default="sample",
+                    help="telangana = only the Telangana papers; their texts count for the full run too")
     ap.add_argument("--model", choices=sorted(MODELS), default="dots")
     ap.add_argument("--backend", choices=sorted(SERVER_ASSETS), default="cuda")
     ap.add_argument("--gpu-layers", type=int, default=99)
@@ -296,16 +297,22 @@ def main() -> int:
         queue_file = RAW / "ocr_sample.txt"
     else:
         args.pages, args.tag, sub = None, None, "text"
-        queue_file = RAW / "ocr_queue.txt"
+        queue_file = RAW / ("ocr_queue_telangana.txt" if args.mode == "telangana" else "ocr_queue.txt")
     (out / sub).mkdir(parents=True, exist_ok=True)
     store = Store(out)
     waiting = store.flush_waiting(sub)
     if waiting:
         say(f"{waiting} texts from the last session sent to Drive")
-    if args.mode == "full":
+    if args.mode != "sample":
         say(f"{seed(out)} texts copied in from the Halo run")
 
     queue = [p.strip() for p in queue_file.read_text(encoding="utf-8").splitlines() if p.strip()]
+    excluded_file = ROOT / "colab" / "excluded.txt"
+    excluded = {ln.split("\t")[0] for ln in excluded_file.read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.startswith("#")} if excluded_file.exists() else set()
+    if excluded & set(queue):
+        say(f"{len(excluded & set(queue))} broken files left out (list in colab/excluded.txt)")
+    queue = [p for p in queue if p not in excluded]
     pages_of = json.loads((ROOT / "colab" / "queue_pages.json").read_text(encoding="utf-8"))
     papers = {e["path"]: e for e in json.loads((ROOT / "papers.json").read_text(encoding="utf-8"))}
     suffix = f".ocr.{args.tag}.txt" if args.tag else ".ocr.txt"
