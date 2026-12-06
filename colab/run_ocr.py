@@ -18,6 +18,7 @@ import fnmatch
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -202,7 +203,7 @@ def main() -> int:
     ap.add_argument("--model", choices=sorted(MODELS), default="dots")
     ap.add_argument("--backend", choices=sorted(SERVER_ASSETS), default="cuda")
     ap.add_argument("--gpu-layers", type=int, default=99)
-    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--port", type=int, default=0, help="0 = pick a free port (Colab itself uses 8080)")
     ap.add_argument("--max-hours", type=float, default=11.0,
                     help="stop starting new papers after this long (free Colab sessions end at about 12 h)")
     ap.add_argument("--limit-files", type=int, default=0)
@@ -210,6 +211,10 @@ def main() -> int:
     ap.add_argument("--no-server", action="store_true", help="use a server already on --port (testing)")
     args = ap.parse_args()
 
+    if not args.port:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            args.port = s.getsockname()[1]
     out = Path(args.out)
     page_override = args.pages
     if args.mode == "sample":
