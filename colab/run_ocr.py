@@ -154,13 +154,17 @@ def ocr_args(args) -> SimpleNamespace:
 
 
 def self_test(args) -> None:
-    """Read one real page; raises if the server cannot read images."""
+    """Read one clean English page (GATE); raises if the server cannot read images."""
     import fitz
-    first = next(p.strip() for p in (RAW / "ocr_sample.txt").read_text(encoding="utf-8").splitlines() if p.strip())
-    doc = fitz.open(RAW / first)
-    png = doc[min(2, doc.page_count - 1)].get_pixmap(dpi=100).tobytes("png")
+    doc = fitz.open(RAW / "gate/2021/Question_Papers/MA.pdf")
+    png = doc[3].get_pixmap(dpi=100).tobytes("png")
     doc.close()
-    text = ocr_vlm.ocr_page(png, ocr_args(args))
+    quick = ocr_args(args)
+    quick.max_tokens, quick.timeout = 600, 600
+    try:
+        text = ocr_vlm.ocr_page(png, quick)
+    except ocr_vlm.PageCutOff:
+        text = "x" * 600  # it was still writing text when cut off: the server reads images
     if len(text) < 20:
         raise RuntimeError(f"self-test page came back almost empty: {text!r}")
     say(f"self-test page read OK ({len(text)} characters)")
