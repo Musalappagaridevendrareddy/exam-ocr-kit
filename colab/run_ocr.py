@@ -144,8 +144,13 @@ class Server:
                 self.proc.kill()
 
     def gpu_in_use(self) -> bool:
-        text = (self.log_dir / "server.log").read_text(encoding="utf-8", errors="replace")
-        return "CUDA0" in text.rsplit("=====", 1)[-1]
+        """Ask the GPU itself whether the model server holds memory on it (the log wording varies)."""
+        try:
+            r = subprocess.run(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"],
+                               capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return str(self.proc.pid) in r.stdout.split()
 
 
 def ocr_args(args) -> SimpleNamespace:
