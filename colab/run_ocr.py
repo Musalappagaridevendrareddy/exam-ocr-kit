@@ -268,11 +268,40 @@ class Store:
         return n
 
 
+# Exams belonging to each state; a state mode reads only these from the full list.
+STATES = {
+    "telangana": ["telangana-forest-beat-officer", "telangana-judicial-service"],
+    "andhra": ["andhra-pradesh-revenue-recruitment", "ap-dsc", "ap-judicial-service", "ap-police-constable"],
+    "karnataka": ["kar-pgcet-engg", "karnataka-anm-gnm", "karnataka-dcet", "karnataka-kea-cet",
+                  "karnataka-revenue-recruitment", "kartet", "kcet", "kptcl-recruitment"],
+    "tamilnadu": ["tn-anm-gnm", "tn-judicial-service", "tn-police-constable", "tn-police-si", "tn-vao",
+                  "tnpsc-group1", "tnpsc-group2-4"],
+}
+
+# Each state's PDFs that are not in the repo itself, one zip per state on the
+# repo's release page: the state sites often refuse Colab's foreign machines.
+PAPER_ZIPS = "https://github.com/Musalappagaridevendrareddy/exam-ocr-kit/releases/download/papers-v1/papers-{}.zip"
+
+
+def fetch_state_papers(todo: list[str]) -> None:
+    """Unpack the zip of every state that has a paper still missing here."""
+    for state, exams in STATES.items():
+        if not any(p.split("/")[0] in exams and not (RAW / p).exists() for p in todo):
+            continue
+        try:
+            say(f"fetching the {state} papers")
+            z = download(PAPER_ZIPS.format(state), WORK / "zips" / f"papers-{state}.zip")
+            with zipfile.ZipFile(z) as zf:
+                zf.extractall(RAW)
+        except (requests.RequestException, zipfile.BadZipFile, OSError) as e:
+            say(f"could not fetch the {state} papers ({e}); trying their official sites instead")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--out", required=True, help="folder on Google Drive for the results")
-    ap.add_argument("--mode", choices=["sample", "telangana", "full"], default="sample",
-                    help="telangana = only the Telangana papers; their texts count for the full run too")
+    ap.add_argument("--mode", choices=["sample", *STATES, "full"], default="sample",
+                    help="a state = only that state's papers; their texts count for the full run too")
     ap.add_argument("--model", choices=sorted(MODELS), default="dots")
     ap.add_argument("--backend", choices=sorted(SERVER_ASSETS), default="cuda")
     ap.add_argument("--gpu-layers", type=int, default=99)
@@ -297,7 +326,7 @@ def main() -> int:
         queue_file = RAW / "ocr_sample.txt"
     else:
         args.pages, args.tag, sub = None, None, "text"
-        queue_file = RAW / ("ocr_queue_telangana.txt" if args.mode == "telangana" else "ocr_queue.txt")
+        queue_file = RAW / "ocr_queue.txt"
     (out / sub).mkdir(parents=True, exist_ok=True)
     store = Store(out)
     waiting = store.flush_waiting(sub)
@@ -307,6 +336,8 @@ def main() -> int:
         say(f"{seed(out)} texts copied in from the Halo run")
 
     queue = [p.strip() for p in queue_file.read_text(encoding="utf-8").splitlines() if p.strip()]
+    if args.mode in STATES:
+        queue = [p for p in queue if p.split("/")[0] in STATES[args.mode]]
     excluded_file = ROOT / "colab" / "excluded.txt"
     excluded = {ln.split("\t")[0] for ln in excluded_file.read_text(encoding="utf-8").splitlines()
                 if ln.strip() and not ln.startswith("#")} if excluded_file.exists() else set()
@@ -353,6 +384,7 @@ def main() -> int:
                 self_test(args)
             if args.backend == "cuda" and not server.gpu_in_use():
                 say("WARNING: the model server is NOT using the GPU; check Runtime > Change runtime type > T4 GPU")
+        fetch_state_papers(todo)
         for i, rel in enumerate(todo, 1):
             if time.time() - started > args.max_hours * 3600:
                 say(f"session time limit ({args.max_hours} h) reached; run the notebook again to continue")
