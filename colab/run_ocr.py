@@ -1,0 +1,311 @@
+"""
+Colab driver: read the scanned exam papers on a GPU and keep every result on Google Drive.
+
+Colab wipes its own disk when a session ends, so each finished paper's text is
+copied to Drive at once. A new session skips every paper already on Drive and
+carries on. PDFs come from the repo (bundled ones) or their official sites
+(the rest), one at a time, just before they are read.
+
+    python colab/run_ocr.py --out /content/drive/MyDrive/exam-ocr --mode sample
+    python colab/run_ocr.py --out /content/drive/MyDrive/exam-ocr --mode full
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import fnmatch
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import requests
+
+ROOT = Path(__file__).resolve().parent.parent
+RAW = ROOT / "backend" / "data" / "raw_papers"
+sys.path.insert(0, str(ROOT / "backend" / "scripts"))
+sys.path.insert(0, str(ROOT))
+import ocr_vlm  # noqa: E402
+import download_papers  # noqa: E402
+
+# Same model files the Halo used, so the text matches.
+MODELS = {
+    "dots": ("SandLogicTechnologies/dots.mocr-GGUF", "dots.mocr-IQ4_NL.gguf", "mmproj-dotsmocr-bf16.gguf"),
+    "tiny": ("Qwen/Qwen3-VL-2B-Instruct-GGUF", "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+             "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"),
+}
+# Ready-made Linux builds of the model server; "cudart" carries the CUDA runtime libraries.
+SERVER_ASSETS = {
+    "cuda": ["llama-*-bin-ubuntu-cuda-12*-x64.tar.gz", "cudart-llama-*-bin-ubuntu-cuda-12*-x64.tar.gz"],
+    "cpu": ["llama-*-bin-ubuntu-x64.tar.gz"],
+}
+WORK = Path(os.environ.get("OCR_WORK", "/content/ocr_work"))  # local, wiped with the session
+UA = {"User-Agent": "exam-ocr-kit"}
+
+
+def say(msg: str) -> None:
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def download(url: str, dest: Path) -> Path:
+    if dest.exists() and dest.stat().st_size > 0:
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    with requests.get(url, stream=True, timeout=120, headers=UA) as r:
+        r.raise_for_status()
+        with part.open("wb") as fh:
+            shutil.copyfileobj(r.raw, fh, 1 << 20)
+    part.replace(dest)
+    return dest
+
+
+def server_binary(backend: str) -> tuple[Path, str]:
+    """Download (once per session) the newest model-server build that has every asset we need."""
+    target = WORK / f"llama-{backend}"
+    found = [p for p in target.rglob("llama-server") if p.is_file()]
+    if not found:
+        releases = requests.get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10",
+                                headers=UA, timeout=60).json()
+        for rel in releases:
+            names = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+            picks = [next((u for n, u in names.items() if fnmatch.fnmatch(n, pat)), None)
+                     for pat in SERVER_ASSETS[backend]]
+            if all(picks):
+                break
+        else:
+            raise RuntimeError(f"no llama.cpp release has a Linux {backend} build")
+        for url in picks:
+            say(f"downloading {url.rsplit('/', 1)[-1]}")
+            tgz = download(url, WORK / "dl" / url.rsplit("/", 1)[-1])
+            with tarfile.open(tgz) as tf:
+                tf.extractall(target)
+        found = [p for p in target.rglob("llama-server") if p.is_file()]
+    exe = found[0]
+    exe.chmod(0o755)
+    libdirs = sorted({str(p.parent) for p in target.rglob("*.so*")} | {str(exe.parent)})
+    return exe, ":".join(libdirs + [os.environ.get("LD_LIBRARY_PATH", "")])
+
+
+def model_files(name: str) -> tuple[Path, Path]:
+    repo, model, vision = MODELS[name]
+    out = []
+    for f in (model, vision):
+        say(f"model file {f}")
+        out.append(download(f"https://huggingface.co/{repo}/resolve/main/{f}", WORK / "models" / name / f))
+    return out[0], out[1]
+
+
+class Server:
+    def __init__(self, args, log_dir: Path):
+        self.args, self.log_dir, self.proc = args, log_dir, None
+        self.url = f"http://127.0.0.1:{args.port}"
+
+    def start(self, vision_on_gpu: bool = True) -> None:
+        exe, libpath = server_binary(self.args.backend)
+        model, vision = model_files(self.args.model)
+        cmd = [str(exe), "-m", str(model), "--mmproj", str(vision), "--host", "127.0.0.1",
+               "--port", str(self.args.port), "-ngl", str(self.args.gpu_layers), "-c", "32768",
+               "-np", "1", "--alias", self.args.model]
+        if not vision_on_gpu:
+            cmd.append("--no-mmproj-offload")
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        log = (self.log_dir / "server.log").open("a", encoding="utf-8")
+        log.write(f"\n===== {time.ctime()} {' '.join(cmd)}\n")
+        log.flush()
+        env = dict(os.environ, LD_LIBRARY_PATH=libpath)
+        self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
+        for _ in range(300):
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"model server stopped at start; see {self.log_dir / 'server.log'}")
+            try:
+                if requests.get(self.url + "/health", timeout=3).status_code == 200:
+                    say("model server is up")
+                    return
+            except requests.RequestException:
+                pass
+            time.sleep(2)
+        raise RuntimeError("model server did not start within 10 minutes")
+
+    def stop(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+    def gpu_in_use(self) -> bool:
+        text = (self.log_dir / "server.log").read_text(encoding="utf-8", errors="replace")
+        return "CUDA0" in text.rsplit("=====", 1)[-1]
+
+
+def ocr_args(args) -> SimpleNamespace:
+    return SimpleNamespace(model=args.model, tag=args.tag, pages=args.pages,
+                           api_url=f"http://127.0.0.1:{args.port}/v1", dpi=150, max_tokens=14000,
+                           timeout=1800, prompt=ocr_vlm.PROMPT, force=False, parallel=1, max_split=2)
+
+
+def self_test(args) -> None:
+    """Read one real page; raises if the server cannot read images."""
+    import fitz
+    first = next(p.strip() for p in (RAW / "ocr_sample.txt").read_text(encoding="utf-8").splitlines() if p.strip())
+    doc = fitz.open(RAW / first)
+    png = doc[min(2, doc.page_count - 1)].get_pixmap(dpi=100).tobytes("png")
+    doc.close()
+    text = ocr_vlm.ocr_page(png, ocr_args(args))
+    if len(text) < 20:
+        raise RuntimeError(f"self-test page came back almost empty: {text!r}")
+    say(f"self-test page read OK ({len(text)} characters)")
+
+
+def seed(out: Path) -> int:
+    """Copy the texts the Halo already produced, so those papers are not read twice."""
+    n = 0
+    for z in sorted((ROOT / "seed").glob("*.zip")):
+        with zipfile.ZipFile(z) as zf:
+            for name in zf.namelist():
+                if not name.endswith(".pdf.ocr.txt"):
+                    continue
+                dest = out / "text" / name
+                if not dest.exists():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(zf.read(name))
+                    n += 1
+    return n
+
+
+def append_csv(path: Path, row: dict) -> None:
+    new = not path.exists()
+    with path.open("a", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(row))
+        if new:
+            w.writeheader()
+        w.writerow(row)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--out", required=True, help="folder on Google Drive for the results")
+    ap.add_argument("--mode", choices=["sample", "full"], default="sample")
+    ap.add_argument("--model", choices=sorted(MODELS), default="dots")
+    ap.add_argument("--backend", choices=sorted(SERVER_ASSETS), default="cuda")
+    ap.add_argument("--gpu-layers", type=int, default=99)
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--max-hours", type=float, default=11.0,
+                    help="stop starting new papers after this long (free Colab sessions end at about 12 h)")
+    ap.add_argument("--limit-files", type=int, default=0)
+    ap.add_argument("--pages", help="override the pages read per paper, e.g. 3-3 (testing)")
+    ap.add_argument("--no-server", action="store_true", help="use a server already on --port (testing)")
+    args = ap.parse_args()
+
+    out = Path(args.out)
+    page_override = args.pages
+    if args.mode == "sample":
+        args.pages, args.tag, sub = page_override or "1-5", f"{args.model}-colab", "sample"
+        queue_file = RAW / "ocr_sample.txt"
+    else:
+        args.pages, args.tag, sub = None, None, "text"
+        queue_file = RAW / "ocr_queue.txt"
+    (out / sub).mkdir(parents=True, exist_ok=True)
+    if args.mode == "full":
+        say(f"{seed(out)} texts copied in from the Halo run")
+
+    queue = [p.strip() for p in queue_file.read_text(encoding="utf-8").splitlines() if p.strip()]
+    pages_of = json.loads((ROOT / "colab" / "queue_pages.json").read_text(encoding="utf-8"))
+    papers = {e["path"]: e for e in json.loads((ROOT / "papers.json").read_text(encoding="utf-8"))}
+    suffix = f".ocr.{args.tag}.txt" if args.tag else ".ocr.txt"
+
+    def done(rel: str) -> bool:
+        f = out / sub / (rel + suffix)
+        return f.exists() and f.stat().st_size > 0
+
+    failed_before = set()
+    if (out / "failed.csv").exists():
+        with (out / "failed.csv").open(encoding="utf-8") as fh:
+            failed_before = {r["file"] for r in csv.DictReader(fh) if r.get("stage") == "download"}
+    todo = [p for p in queue if not done(p)]
+    say(f"{len(queue)} papers in the list, {len(queue) - len(todo)} already on Drive, {len(todo)} to read "
+        f"({sum(pages_of.get(p, 0) for p in todo):,} pages)")
+    if args.limit_files:
+        todo = todo[: args.limit_files]
+
+    server = Server(args, out / "logs")
+    if not args.no_server:
+        server.start()
+        try:
+            self_test(args)
+        except Exception as e:
+            say(f"self-test failed with the vision part on the GPU ({e}); retrying with it on the CPU")
+            server.stop()
+            server.start(vision_on_gpu=False)
+            self_test(args)
+        if args.backend == "cuda" and not server.gpu_in_use():
+            say("WARNING: the model server is NOT using the GPU; check Runtime > Change runtime type > T4 GPU")
+
+    started, read_pages, read_secs, finished = time.time(), 0, 0.0, 0
+    oargs = ocr_args(args)
+    try:
+        for i, rel in enumerate(todo, 1):
+            if time.time() - started > args.max_hours * 3600:
+                say(f"session time limit ({args.max_hours} h) reached; run the notebook again to continue")
+                break
+            pdf = RAW / rel
+            fetched = False
+            if not pdf.exists():
+                entry = papers.get(rel)
+                if not entry:
+                    if rel not in failed_before:
+                        append_csv(out / "failed.csv", {"file": rel, "stage": "download", "reason": "no link known"})
+                    continue
+                try:
+                    why = download_papers.fetch(entry["url"], pdf)
+                except Exception as e:
+                    why = f"{type(e).__name__}: {str(e)[:150]}"
+                if why:
+                    if rel not in failed_before:
+                        append_csv(out / "failed.csv", {"file": rel, "stage": "download", "reason": why[:200]})
+                    say(f"[{i}/{len(todo)}] could not download {rel}: {why[:120]}")
+                    continue
+                fetched = True
+            try:
+                row = ocr_vlm.ocr_file(rel, oargs)
+            except Exception as e:
+                append_csv(out / "failed.csv", {"file": rel, "stage": "ocr",
+                                                "reason": f"{type(e).__name__}: {str(e)[:180]}"})
+                say(f"[{i}/{len(todo)}] FAILED {rel}: {str(e)[:150]}")
+                if isinstance(e, requests.ConnectionError) and not args.no_server:
+                    say("model server not answering; restarting it")
+                    server.stop()
+                    server.start()
+                continue
+            local = RAW / (rel + suffix)
+            dest = out / sub / (rel + suffix)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(local, dest)
+            if row:
+                append_csv(out / f"report_{sub}.csv", row)
+                read_pages += row["pages"]
+                read_secs += row["sec_per_page"] * row["pages"]
+            finished += 1
+            if fetched:
+                pdf.unlink(missing_ok=True)  # keep the session's disk small
+            left = sum(pages_of.get(p, 0) for p in todo[i:])
+            rate = read_secs / read_pages if read_pages else 0
+            say(f"[{i}/{len(todo)}] saved {rel} | {read_pages:,} pages this session, "
+                f"{rate:.1f} s/page | about {left * rate / 3600:,.0f} h of reading left in the list")
+    finally:
+        server.stop()
+    say(f"session finished: {finished} papers saved to {out / sub}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -26,9 +26,11 @@ from urllib.parse import quote, urlsplit, urlunsplit
 ROOT = Path(__file__).resolve().parent
 RAW = ROOT / "backend" / "data" / "raw_papers"
 PART_DIR = ROOT / "backend" / "data" / "_part"
-# Windows' own curl validates certificates against the Windows store and
-# completes the partial chains many government sites serve.
-CURL = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+# On Windows, its own curl validates certificates against the Windows store and
+# completes the partial chains many government sites serve. Elsewhere (Colab),
+# the system curl.
+CURL = (os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+        if os.name == "nt" else shutil.which("curl") or "curl")
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 PER_HOST_GAP = 1.0  # seconds between requests to one site
 
