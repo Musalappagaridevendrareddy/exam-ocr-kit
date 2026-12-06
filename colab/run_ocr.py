@@ -192,13 +192,80 @@ def seed(out: Path) -> int:
     return n
 
 
-def append_csv(path: Path, row: dict) -> None:
-    new = not path.exists()
-    with path.open("a", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(row))
-        if new:
-            w.writeheader()
-        w.writerow(row)
+class DriveGone(RuntimeError):
+    """Google Drive stopped accepting files; stop instead of reading papers that cannot be saved."""
+
+
+class Store:
+    """
+    Results live in a local mirror first and are then copied to Drive, with
+    retries. A Drive hiccup costs nothing; Drive gone for good stops the run
+    (every later save would fail too), and the next start sends what is left.
+    """
+
+    def __init__(self, drive_dir: Path):
+        self.drive, self.local = drive_dir, WORK / "out"
+        self.local.mkdir(parents=True, exist_ok=True)
+        self.strikes = 0
+        for name in ("failed.csv", "report_text.csv", "report_sample.csv"):
+            if (self.drive / name).exists() and not (self.local / name).exists():
+                shutil.copyfile(self.drive / name, self.local / name)
+
+    def _copy(self, rel: str) -> bool:
+        for attempt in range(3):
+            try:
+                dest = self.drive / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(self.local / rel, dest)
+                return True
+            except OSError as e:
+                say(f"Google Drive did not accept {rel} ({e}); retrying")
+                time.sleep(10 * (attempt + 1))
+        return False
+
+    def put(self, rel: str) -> None:
+        """Send one local file to Drive; three files in a row refused = Drive is gone."""
+        if self._copy(rel):
+            self.strikes = 0
+            return
+        self.strikes += 1
+        if self.strikes >= 3:
+            raise DriveGone("Google Drive stopped accepting files. Nothing is lost: run the notebook again "
+                            "(cell 2 reconnects Drive) and it sends the waiting files first.")
+
+    def save_text(self, src: Path, rel: str) -> None:
+        dest = self.local / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+        self.put(rel)
+
+    def append_row(self, name: str, row: dict) -> None:
+        path = self.local / name
+        new = not path.exists()
+        with path.open("a", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(row))
+            if new:
+                w.writeheader()
+            w.writerow(row)
+        self.put(name)
+
+    def rows(self, name: str) -> list[dict]:
+        path = self.local / name
+        if not path.exists():
+            return []
+        with path.open(encoding="utf-8") as fh:
+            return list(csv.DictReader(fh))
+
+    def flush_waiting(self, sub: str) -> int:
+        """Texts left on this runtime's disk by a session that lost Drive."""
+        n = 0
+        base = self.local / sub
+        for f in base.rglob("*.txt") if base.exists() else []:
+            rel = f.relative_to(self.local).as_posix()
+            if not (self.drive / rel).exists():
+                self.put(rel)
+                n += 1
+        return n
 
 
 def main() -> int:
@@ -221,6 +288,8 @@ def main() -> int:
             s.bind(("127.0.0.1", 0))
             args.port = s.getsockname()[1]
     out = Path(args.out)
+    if str(out).startswith("/content/drive") and not os.path.ismount("/content/drive"):
+        raise SystemExit("Google Drive is not connected. Run cell 2 (Connect Google Drive) first.")
     page_override = args.pages
     if args.mode == "sample":
         args.pages, args.tag, sub = page_override or "1-5", f"{args.model}-colab", "sample"
@@ -229,6 +298,10 @@ def main() -> int:
         args.pages, args.tag, sub = None, None, "text"
         queue_file = RAW / "ocr_queue.txt"
     (out / sub).mkdir(parents=True, exist_ok=True)
+    store = Store(out)
+    waiting = store.flush_waiting(sub)
+    if waiting:
+        say(f"{waiting} texts from the last session sent to Drive")
     if args.mode == "full":
         say(f"{seed(out)} texts copied in from the Halo run")
 
@@ -241,32 +314,38 @@ def main() -> int:
         f = out / sub / (rel + suffix)
         return f.exists() and f.stat().st_size > 0
 
-    failed_before = set()
-    if (out / "failed.csv").exists():
-        with (out / "failed.csv").open(encoding="utf-8") as fh:
-            failed_before = {r["file"] for r in csv.DictReader(fh) if r.get("stage") == "download"}
+    failed = store.rows("failed.csv")
+    failed_before = {r["file"] for r in failed if r.get("stage") == "download"}
+    ocr_fails: dict[str, int] = {}
+    for r in failed:
+        if r.get("stage") == "ocr":
+            ocr_fails[r["file"]] = ocr_fails.get(r["file"], 0) + 1
     todo = [p for p in queue if not done(p)]
-    say(f"{len(queue)} papers in the list, {len(queue) - len(todo)} already on Drive, {len(todo)} to read "
-        f"({sum(pages_of.get(p, 0) for p in todo):,} pages)")
+    # A paper that failed twice is left alone; one that failed once goes to the back of the line,
+    # so a stubborn file is not retried at the top of every session.
+    given_up = [p for p in todo if ocr_fails.get(p, 0) >= 2]
+    todo = [p for p in todo if ocr_fails.get(p, 0) == 0] + [p for p in todo if ocr_fails.get(p, 0) == 1]
+    say(f"{len(queue)} papers in the list, {len(queue) - len(todo) - len(given_up)} already on Drive, "
+        f"{len(todo)} to read ({sum(pages_of.get(p, 0) for p in todo):,} pages)"
+        + (f", {len(given_up)} skipped after failing twice (see failed.csv)" if given_up else ""))
     if args.limit_files:
         todo = todo[: args.limit_files]
 
-    server = Server(args, out / "logs")
-    if not args.no_server:
-        server.start()
-        try:
-            self_test(args)
-        except Exception as e:
-            say(f"self-test failed with the vision part on the GPU ({e}); retrying with it on the CPU")
-            server.stop()
-            server.start(vision_on_gpu=False)
-            self_test(args)
-        if args.backend == "cuda" and not server.gpu_in_use():
-            say("WARNING: the model server is NOT using the GPU; check Runtime > Change runtime type > T4 GPU")
-
+    server = Server(args, store.local / "logs")
     started, read_pages, read_secs, finished = time.time(), 0, 0.0, 0
     oargs = ocr_args(args)
     try:
+        if not args.no_server:
+            server.start()
+            try:
+                self_test(args)
+            except Exception as e:
+                say(f"self-test failed with the vision part on the GPU ({e}); retrying with it on the CPU")
+                server.stop()
+                server.start(vision_on_gpu=False)
+                self_test(args)
+            if args.backend == "cuda" and not server.gpu_in_use():
+                say("WARNING: the model server is NOT using the GPU; check Runtime > Change runtime type > T4 GPU")
         for i, rel in enumerate(todo, 1):
             if time.time() - started > args.max_hours * 3600:
                 say(f"session time limit ({args.max_hours} h) reached; run the notebook again to continue")
@@ -277,7 +356,7 @@ def main() -> int:
                 entry = papers.get(rel)
                 if not entry:
                     if rel not in failed_before:
-                        append_csv(out / "failed.csv", {"file": rel, "stage": "download", "reason": "no link known"})
+                        store.append_row("failed.csv", {"file": rel, "stage": "download", "reason": "no link known"})
                     continue
                 try:
                     why = download_papers.fetch(entry["url"], pdf)
@@ -285,14 +364,15 @@ def main() -> int:
                     why = f"{type(e).__name__}: {str(e)[:150]}"
                 if why:
                     if rel not in failed_before:
-                        append_csv(out / "failed.csv", {"file": rel, "stage": "download", "reason": why[:200]})
+                        store.append_row("failed.csv", {"file": rel, "stage": "download", "reason": why[:200]})
                     say(f"[{i}/{len(todo)}] could not download {rel}: {why[:120]}")
                     continue
                 fetched = True
+            say(f"[{i}/{len(todo)}] reading {rel} ({pages_of.get(rel, '?')} pages)")
             try:
                 row = ocr_vlm.ocr_file(rel, oargs)
             except Exception as e:
-                append_csv(out / "failed.csv", {"file": rel, "stage": "ocr",
+                store.append_row("failed.csv", {"file": rel, "stage": "ocr",
                                                 "reason": f"{type(e).__name__}: {str(e)[:180]}"})
                 say(f"[{i}/{len(todo)}] FAILED {rel}: {str(e)[:150]}")
                 if isinstance(e, requests.ConnectionError) and not args.no_server:
@@ -300,12 +380,9 @@ def main() -> int:
                     server.stop()
                     server.start()
                 continue
-            local = RAW / (rel + suffix)
-            dest = out / sub / (rel + suffix)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(local, dest)
+            store.save_text(RAW / (rel + suffix), f"{sub}/{rel}{suffix}")
             if row:
-                append_csv(out / f"report_{sub}.csv", row)
+                store.append_row(f"report_{sub}.csv", row)
                 read_pages += row["pages"]
                 read_secs += row["sec_per_page"] * row["pages"]
             finished += 1
@@ -315,8 +392,16 @@ def main() -> int:
             rate = read_secs / read_pages if read_pages else 0
             say(f"[{i}/{len(todo)}] saved {rel} | {read_pages:,} pages this session, "
                 f"{rate:.1f} s/page | about {left * rate / 3600:,.0f} h of reading left in the list")
+    except DriveGone as e:
+        say(str(e))
+        return 2
     finally:
         server.stop()
+        if (store.local / "logs" / "server.log").exists():
+            try:
+                store.put("logs/server.log")
+            except DriveGone:
+                pass
     say(f"session finished: {finished} papers saved to {out / sub}")
     return 0
 
