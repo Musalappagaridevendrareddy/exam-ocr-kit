@@ -47,7 +47,9 @@ SERVER_ASSETS = {
     "cuda": ["llama-*-bin-ubuntu-cuda-12*-x64.tar.gz", "cudart-llama-*-bin-ubuntu-cuda-12*-x64.tar.gz"],
     "cpu": ["llama-*-bin-ubuntu-x64.tar.gz"],
 }
-WORK = Path(os.environ.get("OCR_WORK", "/content/ocr_work"))  # local, wiped with the session
+# Scratch space: Colab's own disk (wiped with the session); on Windows (the Halo) a folder in the kit.
+WORK = Path(os.environ.get("OCR_WORK") or (ROOT / "work" if os.name == "nt" else "/content/ocr_work"))
+lp = ocr_vlm.long_path  # Windows refuses paths over 260 characters without it; a no-op elsewhere
 UA = {"User-Agent": "exam-ocr-kit"}
 
 
@@ -177,7 +179,7 @@ def self_test(args) -> None:
 
 
 def seed(out: Path) -> int:
-    """Copy the texts the Halo already produced, so those papers are not read twice."""
+    """Copy the texts already produced (Halo + Colab runs), so those papers are not read twice."""
     n = 0
     for z in sorted((ROOT / "seed").glob("*.zip")):
         with zipfile.ZipFile(z) as zf:
@@ -185,9 +187,10 @@ def seed(out: Path) -> int:
                 if not name.endswith(".pdf.ocr.txt"):
                     continue
                 dest = out / "text" / name
-                if not dest.exists():
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(zf.read(name))
+                if not os.path.exists(lp(dest)):
+                    os.makedirs(lp(dest.parent), exist_ok=True)
+                    with open(lp(dest), "wb") as fh:
+                        fh.write(zf.read(name))
                     n += 1
     return n
 
@@ -215,8 +218,8 @@ class Store:
         for attempt in range(3):
             try:
                 dest = self.drive / rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(self.local / rel, dest)
+                os.makedirs(lp(dest.parent), exist_ok=True)
+                shutil.copyfile(lp(self.local / rel), lp(dest))
                 return True
             except OSError as e:
                 say(f"Google Drive did not accept {rel} ({e}); retrying")
@@ -235,8 +238,8 @@ class Store:
 
     def save_text(self, src: Path, rel: str) -> None:
         dest = self.local / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dest)
+        os.makedirs(lp(dest.parent), exist_ok=True)
+        shutil.copyfile(lp(src), lp(dest))
         self.put(rel)
 
     def append_row(self, name: str, row: dict) -> None:
@@ -258,13 +261,15 @@ class Store:
 
     def flush_waiting(self, sub: str) -> int:
         """Texts left on this runtime's disk by a session that lost Drive."""
-        n = 0
-        base = self.local / sub
-        for f in base.rglob("*.txt") if base.exists() else []:
-            rel = f.relative_to(self.local).as_posix()
-            if not (self.drive / rel).exists():
-                self.put(rel)
-                n += 1
+        n, prefix = 0, lp(self.local)
+        for dirpath, _, files in os.walk(lp(self.local / sub)):
+            for fn in files:
+                if not fn.endswith(".txt"):
+                    continue
+                rel = os.path.join(dirpath, fn)[len(prefix) + 1:].replace(os.sep, "/")
+                if not os.path.exists(lp(self.drive / rel)):
+                    self.put(rel)
+                    n += 1
         return n
 
 
@@ -286,13 +291,13 @@ PAPER_ZIPS = "https://github.com/Musalappagaridevendrareddy/exam-ocr-kit/release
 def fetch_state_papers(todo: list[str]) -> None:
     """Unpack the zip of every state that has a paper still missing here."""
     for state, exams in STATES.items():
-        if not any(p.split("/")[0] in exams and not (RAW / p).exists() for p in todo):
+        if not any(p.split("/")[0] in exams and not os.path.exists(lp(RAW / p)) for p in todo):
             continue
         try:
             say(f"fetching the {state} papers")
             z = download(PAPER_ZIPS.format(state), WORK / "zips" / f"papers-{state}.zip")
             with zipfile.ZipFile(z) as zf:
-                zf.extractall(RAW)
+                zf.extractall(lp(RAW))
         except (requests.RequestException, zipfile.BadZipFile, OSError) as e:
             say(f"could not fetch the {state} papers ({e}); trying their official sites instead")
 
@@ -310,7 +315,8 @@ def main() -> int:
                     help="stop starting new papers after this long (free Colab sessions end at about 12 h)")
     ap.add_argument("--limit-files", type=int, default=0)
     ap.add_argument("--pages", help="override the pages read per paper, e.g. 3-3 (testing)")
-    ap.add_argument("--no-server", action="store_true", help="use a server already on --port (testing)")
+    ap.add_argument("--no-server", action="store_true",
+                    help="use a server already running on --port (the Halo's run.ps1 starts its own)")
     args = ap.parse_args()
 
     if not args.port:
@@ -333,7 +339,7 @@ def main() -> int:
     if waiting:
         say(f"{waiting} texts from the last session sent to Drive")
     if args.mode != "sample":
-        say(f"{seed(out)} texts copied in from the Halo run")
+        say(f"{seed(out)} texts copied in from earlier runs (seed/)")
 
     queue = [p.strip() for p in queue_file.read_text(encoding="utf-8").splitlines() if p.strip()]
     if args.mode in STATES:
@@ -349,8 +355,8 @@ def main() -> int:
     suffix = f".ocr.{args.tag}.txt" if args.tag else ".ocr.txt"
 
     def done(rel: str) -> bool:
-        f = out / sub / (rel + suffix)
-        return f.exists() and f.stat().st_size > 0
+        f = lp(out / sub / (rel + suffix))
+        return os.path.exists(f) and os.path.getsize(f) > 0
 
     failed = store.rows("failed.csv")
     failed_before = {r["file"] for r in failed if r.get("stage") == "download"}
@@ -373,7 +379,9 @@ def main() -> int:
     started, read_pages, read_secs, finished = time.time(), 0, 0.0, 0
     oargs = ocr_args(args)
     try:
-        if not args.no_server:
+        if args.no_server:
+            self_test(args)
+        else:
             server.start()
             try:
                 self_test(args)
@@ -391,7 +399,7 @@ def main() -> int:
                 break
             pdf = RAW / rel
             fetched = False
-            if not pdf.exists():
+            if not os.path.exists(lp(pdf)):
                 entry = papers.get(rel)
                 if not entry:
                     if rel not in failed_before:
@@ -410,14 +418,19 @@ def main() -> int:
             say(f"[{i}/{len(todo)}] reading {rel} ({pages_of.get(rel, '?')} pages)")
             try:
                 row = ocr_vlm.ocr_file(rel, oargs)
+            except requests.ConnectionError:
+                # The server's fault, not the paper's: no strike against the paper.
+                if args.no_server:
+                    say("model server stopped answering; stopping. Run again to carry on from here.")
+                    return 3
+                say("model server not answering; restarting it")
+                server.stop()
+                server.start()
+                continue
             except Exception as e:
                 store.append_row("failed.csv", {"file": rel, "stage": "ocr",
                                                 "reason": f"{type(e).__name__}: {str(e)[:180]}"})
                 say(f"[{i}/{len(todo)}] FAILED {rel}: {str(e)[:150]}")
-                if isinstance(e, requests.ConnectionError) and not args.no_server:
-                    say("model server not answering; restarting it")
-                    server.stop()
-                    server.start()
                 continue
             store.save_text(RAW / (rel + suffix), f"{sub}/{rel}{suffix}")
             if row:
@@ -426,7 +439,7 @@ def main() -> int:
                 read_secs += row["sec_per_page"] * row["pages"]
             finished += 1
             if fetched:
-                pdf.unlink(missing_ok=True)  # keep the session's disk small
+                os.remove(lp(pdf))  # keep the session's disk small
             left = sum(pages_of.get(p, 0) for p in todo[i:])
             rate = read_secs / read_pages if read_pages else 0
             say(f"[{i}/{len(todo)}] saved {rel} | {read_pages:,} pages this session, "

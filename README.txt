@@ -1,23 +1,36 @@
 EXAM PAPER OCR KIT
 
-This repo holds the code, the list of papers and 51 bundled PDFs (the 8 sample
-papers plus 43 that have no download link). The other 2,143 scanned papers are
-fetched from their official sites by the script, so nothing large is copied.
+Reads scanned exam papers with the dots.mocr model (llama.cpp server) and
+writes one text file per paper. Two ways to run it; both use the same runner
+(colab/run_ocr.py), the same model and the same list, and both skip what is
+already done:
 
-SAMPLE RUN (do this first)
-1. Clone or download this repo on the AMD machine.
-2. Double-click RUN.cmd. It needs internet the first time.
-   It installs Python, the model server and four OCR models INSIDE this folder
-   (about 40 GB of models), then reads the first 5 pages of 8 sample papers
-   with each model.
-3. When it says "Done", send back the file results_sample.zip.
+  - Windows PC with a GPU (the Halo): RUN.cmd, below.
+  - Google Colab (T4 GPU): open colab/exam_ocr.ipynb in Colab and Run all.
 
-FULL RUN (later, after a model is chosen)
-   RUN.cmd -Mode full -Models dots
-It first downloads the scanned papers (about 8 GB, resumable), then reads them
-all. Send back results_full.zip. If it is interrupted, run the same command
-again: finished papers are skipped.
-To only download the papers:  RUN.cmd -Mode download
+ALREADY DONE (as of 2026-12-11)
+seed/done_2026-12-11.zip holds the 574 papers read so far (the Halo in
+November plus the Colab runs, Telangana included). They are not read again.
+Left: 1,612 papers, 33,571 pages (about 115 hours on the Halo at ~12 s/page).
+  by state: Andhra 97 papers / 1,884 pages, Karnataka 118 / 5,518,
+            Tamil Nadu 2 / 160, Telangana 0.
+
+RUN ON THE HALO
+1. In this folder:   git pull
+2. Double-click RUN.cmd   (or from a terminal: RUN.cmd)
+   One state only:   RUN.cmd -Mode karnataka   (telangana, andhra, karnataka, tamilnadu)
+The first run downloads the model server and the dots model into this folder
+(the November download is reused if it is still here). Papers not bundled in
+the repo are downloaded one at a time just before they are read.
+
+Stop it any time by closing the window. Run the same command again and it
+carries on: finished papers are skipped, a paper that failed once is retried
+at the end, a paper that failed twice is left alone (see results\failed.csv).
+If the model server stops answering, RUN.cmd restarts it (up to 5 times).
+
+SEND BACK
+results.zip (made at the end of each run; same layout as the Colab zip):
+  text\<exam>\...\<paper>.pdf.ocr.txt, failed.csv, report_text.csv, logs\
+If the run was stopped by closing the window, zip the results folder by hand.
 
 Nothing is installed outside this folder. Delete the folder to remove it all.
-If something fails, send the "logs" folder.
