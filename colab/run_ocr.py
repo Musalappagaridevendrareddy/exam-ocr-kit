@@ -369,7 +369,7 @@ def main() -> int:
     # so a stubborn file is not retried at the top of every session.
     given_up = [p for p in todo if ocr_fails.get(p, 0) >= 2]
     todo = [p for p in todo if ocr_fails.get(p, 0) == 0] + [p for p in todo if ocr_fails.get(p, 0) == 1]
-    say(f"{len(queue)} papers in the list, {len(queue) - len(todo) - len(given_up)} already on Drive, "
+    say(f"{len(queue)} papers in the list, {len(queue) - len(todo) - len(given_up)} already done, "
         f"{len(todo)} to read ({sum(pages_of.get(p, 0) for p in todo):,} pages)"
         + (f", {len(given_up)} skipped after failing twice (see failed.csv)" if given_up else ""))
     if args.limit_files:
