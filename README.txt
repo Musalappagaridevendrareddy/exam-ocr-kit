@@ -11,9 +11,9 @@ already done:
 ALREADY DONE (as of 2026-12-11)
 seed/done_2026-12-11.zip holds the 574 papers read so far (the Halo in
 November plus the Colab runs, Telangana included). They are not read again.
-colab/excluded.txt lists files never read: 17 broken PDFs and 126 short scans
+colab/excluded.txt lists files never read: 17 broken PDFs and 124 short scans
 with no questions and no answer key (notices, circulars, tenders, calendars).
-Left: 1,486 papers, 33,383 pages (about 115 hours on the Halo at ~12 s/page).
+Left: 1,488 papers, 33,387 pages (about 115 hours on the Halo at ~12 s/page).
   by state: Andhra 82 papers / 1,859 pages, Karnataka 108 / 5,500,
             Tamil Nadu 2 / 160, Telangana 0.
 

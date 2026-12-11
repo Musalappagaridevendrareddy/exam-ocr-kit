@@ -16,7 +16,7 @@ kerala-judicial-service/2023/paper/viewPdfdocquest.pdf	not a PDF
 kerala-judicial-service/2017/paper/viewPdfdocquest.pdf	not a PDF
 kerala-judicial-service/2019/paper/viewPdfdocquest.pdf	not a PDF
 kerala-judicial-service/2009/paper/viewPdfdocquest_6f2f6319.pdf	not a PDF
-# 2026-12-11: 1-2 page scans with no questions and no answer key (notices, circulars, tenders,
+# 2026-12-11: 1-2 page scans (both pages checked) with no questions and no answer key (notices, circulars, tenders,
 # calendars, admit-card/press notes, blank OMR sheets); first page checked by eye
 ktet/2025/new.pdf	no questions: notice
 maha-police-constable/2025/jeevan-raksha-padak-2025.pdf	no questions: notice
@@ -80,7 +80,6 @@ tripura-judicial-service/unknown/Notif_AAO_030826.pdf	no questions: notice
 tripura-judicial-service/unknown/Notif_Auditor_030826.pdf	no questions: notice
 ugc-net/2026/20260816809171641.pdf	no questions: notice
 ugc-net/2026/20260828776295170.pdf	no questions: notice
-uksssc/2026/paper/202610231635461748.pdf	no questions: notice
 ap-judicial-service/unknown/midiationcenter.pdf	no questions: notice
 ap-judicial-service/unknown/notification_1787245227_0.pdf	no questions: notice
 ap-judicial-service/unknown/notification_1787569509_0.pdf	no questions: notice
@@ -134,7 +133,6 @@ up-super-tet/2026/GOVT_GO_2026_Deled.pdf	no questions: notice
 uttarakhand-patwari-lekhpal/2011/202608112011531695.pdf	no questions: notice
 uttarakhand-patwari-lekhpal/2026/202606011791008303.pdf	no questions: notice
 uttarakhand-patwari-lekhpal/2026/202606011881825073.pdf	no questions: notice
-uttarakhand-patwari-lekhpal/2026/202606161876687432.pdf	no questions: notice
 uttarakhand-patwari-lekhpal/2026/202606162095594307.pdf	no questions: notice
 uttarakhand-patwari-lekhpal/2026/202607101528165297.pdf	no questions: notice
 uttarakhand-patwari-lekhpal/2026/20260710565721877.pdf	no questions: notice
