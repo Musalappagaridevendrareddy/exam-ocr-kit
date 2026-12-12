@@ -91,10 +91,36 @@ def ocr_page(png: bytes, args) -> str:
     r.raise_for_status()
     choice = r.json()["choices"][0]
     if choice.get("finish_reason") == "length":
+        kept = cut_loop(choice["message"]["content"] or "")
+        if kept is not None:
+            # The model got stuck repeating (dot leaders "......", one phrase again and again):
+            # the text before the loop is real, so keep it instead of failing the whole paper.
+            return kept.replace(PAGE_BREAK, " ").strip()
         # A cut-off page silently loses its last questions; refuse it instead.
         tail = (choice["message"]["content"] or "")[-160:].replace("\n", " | ")
         raise PageCutOff(f"page hit max_tokens (model looping, or raise --max-tokens); it ended: ...{tail}")
     return (choice["message"]["content"] or "").replace(PAGE_BREAK, " ").strip()
+
+
+LOOP_MARK = "[OCR: repeated text cut here]"
+
+
+def cut_loop(text: str, min_run: int = 400) -> str | None:
+    """
+    If the text ends in one short pattern repeated over and over (the model looping),
+    return the text before the loop plus one copy of the pattern and a marker line;
+    otherwise None. A long honest table ends in changing numbers, so it is not cut.
+    """
+    tail = text[-min_run:]
+    if len(tail) < min_run:
+        return None
+    for p in range(1, 121):
+        if all(tail[i] == tail[i + p] for i in range(len(tail) - p)):
+            start = len(text) - min_run
+            while start > 0 and text[start - 1] == text[start - 1 + p]:
+                start -= 1
+            return text[:start + p].rstrip() + "\n" + LOOP_MARK
+    return None
 
 
 class PageCutOff(ValueError):
@@ -203,7 +229,7 @@ def main() -> int:
     args = ap.parse_args()
     if args.pages and not args.tag:
         ap.error("--pages needs --tag")
-    print(f"ocr_vlm version 2026-11-16b: max_tokens {args.max_tokens}, "
+    print(f"ocr_vlm version 2026-12-12 (loops cut): max_tokens {args.max_tokens}, "
           f"half-page retry x{args.max_split}, parallel {args.parallel}", flush=True)
 
     files = [args.file] if args.file else [
