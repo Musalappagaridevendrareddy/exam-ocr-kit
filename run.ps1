@@ -99,8 +99,13 @@ foreach ($attempt in 1..5) {
             Start-Sleep 2
         }
         if (-not $up) { throw "The model server did not start. See logs\server-$Model.err.log" }
-        if ($Backend -eq 'vulkan' -and -not (Select-String -Path $errLog -Pattern 'Vulkan' -Quiet)) {
-            Write-Host 'WARNING: the server log does not mention Vulkan; the GPU may not be in use (slow).' -ForegroundColor Yellow
+        if ($Backend -eq 'vulkan') {
+            # Builds differ in which log (stdout/stderr) gets the device lines; read both.
+            $both = @($errLog, (Join-Path $logs "server-$Model.out.log")) | Where-Object { Test-Path $_ }
+            $gpu = Select-String -Path $both -Pattern 'Vulkan\d* *[:=]|ggml_vulkan|offloaded \d+/\d+ layers' |
+                Select-Object -First 3 | ForEach-Object { $_.Line.Trim() }
+            if ($gpu) { $gpu | ForEach-Object { Write-Host "  GPU: $_" } }
+            else { Write-Host 'WARNING: no GPU lines in the server logs. If pages take over 40 s each, the GPU is not in use; send the logs folder.' -ForegroundColor Yellow }
         }
         Write-Host "[4/4] Reading papers ($Mode)"
         & $py (Join-Path $root 'colab\run_ocr.py') --out $results --mode $Mode --model $Model --no-server --port $Port --max-hours 100000
