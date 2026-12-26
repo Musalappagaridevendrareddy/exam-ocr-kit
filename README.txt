@@ -28,6 +28,7 @@ the repo are downloaded one at a time just before they are read.
 Stop it any time by closing the window. Run the same command again and it
 carries on: finished papers are skipped, a paper that failed once is retried
 at the end, a paper that failed twice is left alone (see results\failed.csv).
+RUN.cmd -Retry reads the failed ones again (use it after a "git pull" that fixes the reader).
 If the model server stops answering, RUN.cmd restarts it (up to 5 times).
 
 SEND BACK

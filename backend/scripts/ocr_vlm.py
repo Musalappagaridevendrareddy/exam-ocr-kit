@@ -98,28 +98,46 @@ def ocr_page(png: bytes, args) -> str:
             return kept.replace(PAGE_BREAK, " ").strip()
         # A cut-off page silently loses its last questions; refuse it instead.
         tail = (choice["message"]["content"] or "")[-160:].replace("\n", " | ")
-        raise PageCutOff(f"page hit max_tokens (model looping, or raise --max-tokens); it ended: ...{tail}")
+        err = PageCutOff(f"page hit max_tokens (model looping, or raise --max-tokens); it ended: ...{tail}")
+        err.text = choice["message"]["content"] or ""
+        raise err
     return (choice["message"]["content"] or "").replace(PAGE_BREAK, " ").strip()
 
 
 LOOP_MARK = "[OCR: repeated text cut here]"
 
 
-def cut_loop(text: str, min_run: int = 400) -> str | None:
+def squash_numbers(text: str) -> tuple[str, list[int]]:
+    """The text with every run of digits as one "0", and where each of its characters was."""
+    out, at, i = [], [], 0
+    for m in re.finditer(r"\d+", text):
+        out.append(text[i:m.start()] + "0")
+        at.extend(range(i, m.start() + 1))
+        i = m.end()
+    out.append(text[i:])
+    at.extend(range(i, len(text) + 1))
+    return "".join(out), at
+
+
+def cut_loop(text: str, min_run: int = 400, counting: bool = False) -> str | None:
     """
     If the text ends in one short pattern repeated over and over (the model looping),
     return the text before the loop plus one copy of the pattern and a marker line;
-    otherwise None. A long honest table ends in changing numbers, so it is not cut.
+    otherwise None. A long honest table ends in changing numbers, so it is not cut,
+    unless counting=True: then "(1162) 92.48 | (1163) 92.56 | ..." (the same line
+    with the numbers going up) counts as a loop too.
     """
-    tail = text[-min_run:]
+    src, at = squash_numbers(text) if counting else (text, None)
+    tail = src[-min_run:]
     if len(tail) < min_run:
         return None
     for p in range(1, 121):
         if all(tail[i] == tail[i + p] for i in range(len(tail) - p)):
-            start = len(text) - min_run
-            while start > 0 and text[start - 1] == text[start - 1 + p]:
+            start = len(src) - min_run
+            while start > 0 and src[start - 1] == src[start - 1 + p]:
                 start -= 1
-            return text[:start + p].rstrip() + "\n" + LOOP_MARK
+            end = at[start + p] if at else start + p
+            return text[:end].rstrip() + "\n" + LOOP_MARK
     return None
 
 
@@ -155,9 +173,14 @@ def ocr_image(png: bytes, args, depth: int = 0) -> str:
     """
     try:
         return ocr_page(png, args)
-    except PageCutOff:
+    except PageCutOff as e:
         if depth >= args.max_split:
-            raise
+            # Even a quarter page ran to the limit: the model is counting on by itself
+            # (an invented numbered list). Keep the text before it, not lose the paper.
+            kept = cut_loop(e.text, counting=True)
+            if kept is None:
+                raise
+            return kept.replace(PAGE_BREAK, " ").strip()
         top, bottom = split_png(png)
         return ocr_image(top, args, depth + 1) + "\n" + ocr_image(bottom, args, depth + 1)
 

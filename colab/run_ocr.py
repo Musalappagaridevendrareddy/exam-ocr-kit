@@ -314,6 +314,8 @@ def main() -> int:
     ap.add_argument("--max-hours", type=float, default=11.0,
                     help="stop starting new papers after this long (free Colab sessions end at about 12 h)")
     ap.add_argument("--limit-files", type=int, default=0)
+    ap.add_argument("--retry-failed", action="store_true",
+                    help="read again the papers that failed before (after a fix to the reader)")
     ap.add_argument("--pages", help="override the pages read per paper, e.g. 3-3 (testing)")
     ap.add_argument("--no-server", action="store_true",
                     help="use a server already running on --port (the Halo's run.ps1 starts its own)")
@@ -364,6 +366,8 @@ def main() -> int:
     for r in failed:
         if r.get("stage") == "ocr":
             ocr_fails[r["file"]] = ocr_fails.get(r["file"], 0) + 1
+    if args.retry_failed:
+        ocr_fails = {}
     todo = [p for p in queue if not done(p)]
     # A paper that failed twice is left alone; one that failed once goes to the back of the line,
     # so a stubborn file is not retried at the top of every session.

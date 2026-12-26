@@ -10,6 +10,7 @@ other's work:
 
     RUN.cmd                      every paper still unread
     RUN.cmd -Mode karnataka      one state only (telangana, andhra, karnataka, tamilnadu)
+    RUN.cmd -Retry               also read again the papers that failed before
 
 Stop any time (close the window); run the same command again to carry on.
 Results: results\ (text\, failed.csv, report_text.csv) and results.zip to send back.
@@ -19,7 +20,8 @@ param(
     [Alias('Models')][ValidateSet('dots', 'tiny')][string]$Model = 'dots',
     [ValidateSet('vulkan', 'cpu')][string]$Backend = 'vulkan',
     [int]$Port = 1234,
-    [int]$GpuLayers = 99
+    [int]$GpuLayers = 99,
+    [switch]$Retry
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is very slow with the progress bar
@@ -108,7 +110,7 @@ foreach ($attempt in 1..5) {
             else { Write-Host 'WARNING: no GPU lines in the server logs. If pages take over 40 s each, the GPU is not in use; send the logs folder.' -ForegroundColor Yellow }
         }
         Write-Host "[4/4] Reading papers ($Mode)"
-        & $py (Join-Path $root 'colab\run_ocr.py') --out $results --mode $Mode --model $Model --no-server --port $Port --max-hours 100000
+        & $py (Join-Path $root 'colab\run_ocr.py') --out $results --mode $Mode --model $Model --no-server --port $Port --max-hours 100000 @(if ($Retry) { '--retry-failed' })
         $code = $LASTEXITCODE
     }
     finally { if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }; Start-Sleep 2 }
@@ -121,10 +123,9 @@ New-Item -ItemType Directory -Force (Join-Path $results 'logs') | Out-Null
 Copy-Item (Join-Path $logs '*') (Join-Path $results 'logs') -Force
 $zip = Join-Path $root 'results.zip'
 if (Test-Path $zip) { Remove-Item $zip }
-# Name the entries: a zip whose paths start with './' looks empty in Windows Explorer.
-$items = @(Get-ChildItem $results -Name)
-& "$env:SystemRoot\System32\tar.exe" -a -cf $zip -C $results @items
-if ($LASTEXITCODE -ne 0) { throw 'Could not write the results zip' }
+# Python writes the zip (tar.exe failed on the Halo); it copes with paths over 260 characters.
+& $py (Join-Path $root 'colab\zip_results.py') $results $zip
+if ($LASTEXITCODE -ne 0) { throw "Could not write the results zip. Your texts are safe in $results - zip that folder by hand." }
 $count = @(Get-ChildItem (Join-Path $results 'text') -Recurse -Filter '*.ocr.txt' -ErrorAction SilentlyContinue).Count
 Write-Host ''
 Write-Host "Done. $count paper texts in results\text. Send back: $zip"
