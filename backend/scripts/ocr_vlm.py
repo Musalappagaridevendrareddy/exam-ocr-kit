@@ -105,6 +105,7 @@ def ocr_page(png: bytes, args) -> str:
 
 
 LOOP_MARK = "[OCR: repeated text cut here]"
+UNREAD_MARK = "[OCR: this part of the page could not be read]"
 
 
 def squash_numbers(text: str) -> tuple[str, list[int]]:
@@ -179,7 +180,10 @@ def ocr_image(png: bytes, args, depth: int = 0) -> str:
             # (an invented numbered list). Keep the text before it, not lose the paper.
             kept = cut_loop(e.text, counting=True)
             if kept is None:
-                raise
+                # Not a loop: the model began solving the question instead of copying it.
+                # That text is invented, so drop this part of the page and mark the gap;
+                # one unread quarter page must not lose the other pages of the paper.
+                return UNREAD_MARK
             return kept.replace(PAGE_BREAK, " ").strip()
         top, bottom = split_png(png)
         return ocr_image(top, args, depth + 1) + "\n" + ocr_image(bottom, args, depth + 1)
