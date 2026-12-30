@@ -28,6 +28,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import requests
+import urllib3
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "backend" / "data" / "raw_papers"
@@ -184,7 +185,7 @@ def seed(out: Path) -> int:
     for z in sorted((ROOT / "seed").glob("*.zip")):
         with zipfile.ZipFile(z) as zf:
             for name in zf.namelist():
-                if not name.endswith(".pdf.ocr.txt"):
+                if not name.lower().endswith(".pdf.ocr.txt"):
                     continue
                 dest = out / "text" / name
                 if not os.path.exists(lp(dest)):
@@ -302,6 +303,35 @@ def fetch_state_papers(todo: list[str]) -> None:
             say(f"could not fetch the {state} papers ({e}); trying their official sites instead")
 
 
+# The papers collected in December 2026: colab/new_papers.json says which release zip holds which PDF.
+NEW_ZIPS = "https://github.com/Musalappagaridevendrareddy/exam-ocr-kit/releases/download/papers-v2/{}"
+LAST_ZIPS = "new-6-dsssb-online"  # huge (62,000 pages), so everything else comes first
+
+
+def fetch_new_zip(name: str, wanted: list[str]) -> str | None:
+    """Unpack the listed PDFs of one release zip. Returns None on success, else the reason."""
+    z = WORK / "zips" / name
+    why = ""
+    for attempt in range(3):
+        try:
+            say(f"fetching {name}")
+            download(NEW_ZIPS.format(name), z)
+            with zipfile.ZipFile(z) as zf:
+                for rel in wanted:  # only paths our own list names
+                    dest = RAW / rel
+                    os.makedirs(lp(dest.parent), exist_ok=True)
+                    with zf.open(rel) as src, open(lp(dest) + ".part", "wb") as fh:
+                        shutil.copyfileobj(src, fh, 1 << 20)
+                    os.replace(lp(dest) + ".part", lp(dest))
+            return None
+        except (requests.RequestException, urllib3.exceptions.HTTPError, zipfile.BadZipFile, KeyError, OSError) as e:
+            why = f"{type(e).__name__}: {str(e)[:150]}"
+            say(f"could not fetch {name} ({why})")
+        finally:
+            z.unlink(missing_ok=True)  # unpacked, or broken: not needed either way
+    return why
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--out", required=True, help="folder on Google Drive for the results")
@@ -379,6 +409,10 @@ def main() -> int:
     if args.limit_files:
         todo = todo[: args.limit_files]
 
+    new_zips = json.loads((ROOT / "colab" / "new_papers.json").read_text(encoding="utf-8"))
+    zip_of = {p: z for z, ps in new_zips.items() for p in ps}
+    zips_failed: set[str] = set()
+
     server = Server(args, store.local / "logs")
     started, read_pages, read_secs, finished = time.time(), 0, 0.0, 0
     oargs = ocr_args(args)
@@ -396,13 +430,22 @@ def main() -> int:
                 self_test(args)
             if args.backend == "cuda" and not server.gpu_in_use():
                 say("WARNING: the model server is NOT using the GPU; check Runtime > Change runtime type > T4 GPU")
-        fetch_state_papers(todo)
+        fetch_state_papers([p for p in todo if p not in zip_of])
         for i, rel in enumerate(todo, 1):
             if time.time() - started > args.max_hours * 3600:
                 say(f"session time limit ({args.max_hours} h) reached; run the notebook again to continue")
                 break
             pdf = RAW / rel
             fetched = False
+            zname = zip_of.get(rel, "")
+            main_zip = out.parent / "results_main.zip"
+            if args.no_server and zname.startswith(LAST_ZIPS) and not main_zip.exists():
+                subprocess.run([sys.executable, str(ROOT / "colab" / "zip_results.py"), str(out), str(main_zip)])
+                say(f"MAIN PAPERS FINISHED. Send back {main_zip} now; the huge DSSSB papers go on from here.")
+            if zname and zname not in zips_failed and not os.path.exists(lp(pdf)):
+                missing = [p for p in todo if zip_of.get(p) == zname and not os.path.exists(lp(RAW / p))]
+                if fetch_new_zip(zname, missing):
+                    zips_failed.add(zname)  # its papers fall back to their official links below
             if not os.path.exists(lp(pdf)):
                 entry = papers.get(rel)
                 if not entry:

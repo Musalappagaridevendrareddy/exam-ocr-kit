@@ -8,14 +8,23 @@ already done:
   - Windows PC with a GPU (the Halo): RUN.cmd, below.
   - Google Colab (T4 GPU): open colab/exam_ocr.ipynb in Colab and Run all.
 
-ALREADY DONE (as of 2026-12-11)
-seed/done_2026-12-11.zip holds the 574 papers read so far (the Halo in
-November plus the Colab runs, Telangana included). They are not read again.
+ALREADY DONE (as of 2026-12-29)
+seed/*.zip holds the papers read so far. They are not read again.
 colab/excluded.txt lists files never read: 17 broken PDFs and 124 short scans
 with no questions and no answer key (notices, circulars, tenders, calendars).
-Left: 1,488 papers, 33,387 pages (about 115 hours on the Halo at ~12 s/page).
-  by state: Andhra 82 papers / 1,859 pages, Karnataka 108 / 5,500,
-            Tamil Nadu 2 / 160, Telangana 0.
+
+NEW PAPERS (added 2026-12-30), read in this order:
+  1. NEET 2021-2026, JEE Advanced 2020-2026          19 files     551 pages
+  2. UPSC, TNPSC, CTET, scanned answer keys         122 files   4,426 pages
+  3. CSIR NET 2019-2024                              50 files   5,090 pages
+  4. GATE 2022-2026                                 162 files   7,467 pages
+  5. DSSSB printed booklets                         131 files   5,602 pages
+     -> results_main.zip is written here: send it back, no need to wait for 6
+  6. DSSSB online papers (one question a page)      363 files  62,125 pages
+Steps 1-5 are about 3.5 days on the Halo at 13 s/page; step 6 alone is about 9 more.
+Their PDFs come from this repo's release page (papers-v2), one zip at a time.
+Papers with a good text layer, and extra copies of one paper in other languages
+or booklet codes, are left out on purpose.
 
 RUN ON THE HALO
 1. In this folder:   git pull
