@@ -27,6 +27,7 @@ Papers with a good text layer, and extra copies of one paper in other languages
 or booklet codes, are left out on purpose.
 
 RUN ON THE HALO
+Easiest: double-click HALO.cmd (it updates the kit and starts reading). Or by hand:
 1. In this folder:   git pull
 2. Double-click RUN.cmd   (or from a terminal: RUN.cmd)
    One state only:   RUN.cmd -Mode karnataka   (telangana, andhra, karnataka, tamilnadu)
