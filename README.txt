@@ -19,9 +19,10 @@ NEW PAPERS (added 2026-12-30), read in this order:
   3. CSIR NET 2019-2024                              50 files   5,090 pages
   4. GATE 2022-2026                                 162 files   7,467 pages
   5. DSSSB printed booklets                         131 files   5,602 pages
+ 5b. CTET December 2022 (added 2026-12-31)           60 files   5,160 pages
      -> results_main.zip is written here: send it back, no need to wait for 6
   6. DSSSB online papers (one question a page)      363 files  62,125 pages
-Steps 1-5 are about 3.5 days on the Halo at 13 s/page; step 6 alone is about 9 more.
+Steps 1-5b are about 4.3 days on the Halo at 13 s/page; step 6 alone is about 9 more.
 Their PDFs come from this repo's release page (papers-v2), one zip at a time.
 Papers with a good text layer, and extra copies of one paper in other languages
 or booklet codes, are left out on purpose.
